@@ -10,7 +10,7 @@
     "question": "What does 'Chain of Thought' prompting do?",
     "options": ["It instructs the model to show intermediate reasoning steps before giving the final answer, improving accuracy on multi-step problems", "It generates longer responses", "It chains multiple API calls together", "It connects multiple models in sequence"],
     "correct": 0,
-    "explanation": "CoT prompting (e.g., 'Let's think step by step') gives the model 'scratch paper' to work through problems. On GSM8K math problems, this alone improved GPT-4o accuracy from 78% to 91%.",
+    "explanation": "CoT prompting (e.g., 'Let's think step by step') gives the model 'scratch paper' to work through multi-step problems. The effect is model- and task-dependent, so compare it with a direct-answer baseline on a held-out set.",
     "stage": "pre"
   },
   {

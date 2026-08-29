@@ -1,6 +1,6 @@
 ---
 name: injection-defense
-description: Build a PVE (Prompt-Validator-Executor) layer with source-tagged content, injection-marker scanning, and allowlist navigation for any agent runtime.
+description: Build a PVE (Prompt-Validator-Executor) layer with source tagging, injection-marker scanning, and allowlist navigation, where the main model proposes a candidate tool call, the validator inspects it, and the executor runs it only if approved.
 version: 1.0.0
 phase: 14
 lesson: 27
@@ -8,6 +8,8 @@ tags: [security, prompt-injection, pve, greshake, source-tag]
 ---
 
 Given an agent with tool access and retrieval, produce an injection-defense layer.
+
+In this skill, PVE means the **Prompt-Validator-Executor validation pattern**: the main model first proposes a candidate tool call, a separate validator then approves or rejects it, and the executor runs it only after approval. It is not the **Plan-Verify-Execute planning pattern** from Phase 05, which checks proposed actions against an agreed plan.
 
 Produce:
 

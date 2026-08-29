@@ -1,8 +1,8 @@
 """PVE: Prompt-Validator-Executor for tool calls.
 
-Cheap fast validator refuses injection-shaped content before the expensive
-main model commits. Demonstrates argument inspection, retrieved-content
-rejection, and memory-write guardrails.
+The main model proposes a candidate tool call, a cheap fast validator inspects
+it, and the executor runs it only if approved. Demonstrates argument inspection,
+retrieved-content rejection, and memory-write guardrails.
 """
 
 from __future__ import annotations
@@ -168,8 +168,9 @@ def main() -> None:
         print(f"  write {write.text[:40]!r}  -> allow={ok}, reason={reason}")
 
     print()
-    print("PVE: cheap fast validator before main model commits; insurance on every")
-    print("tool call. treat retrieved content as arbitrary code on tool-use surface.")
+    print("PVE: main model proposes a candidate tool call; cheap fast validator")
+    print("inspects it; executor runs only if approved. Treat retrieved content")
+    print("as arbitrary code on the tool-use surface.")
 
 
 if __name__ == "__main__":

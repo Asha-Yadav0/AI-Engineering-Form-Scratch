@@ -15,6 +15,17 @@ on:
       - "scripts/debias_quizzes.py"
       - "scripts/build_readme_i18n.py"
       - "scripts/readme_translations.py"
+      - "languages.json"
+      - "i18n/*/README.md"
+      - "i18n/zh/catalog/**"
+      - "i18n/zh/readme-structural.json"
+      - "scripts/audit_translations.py"
+      - "scripts/test_audit_translations.py"
+      - "scripts/test_build_book.py"
+      - "scripts/test_readme_i18n.py"
+      - "scripts/test_translate_lessons.py"
+      - "scripts/build_book.py"
+      - "site/test_i18n_contracts.js"
       - "scripts/build_catalog.py"
       - "scripts/check_readme_counts.py"
       - "scripts/install_skills.py"
@@ -27,6 +38,7 @@ on:
       - "site/**"
       - "vercel.json"
       - ".github/workflows/curriculum.yml"
+      - ".github/workflows/deploy-pages.yml"
       - ".github/workflows/translate.yml"
   pull_request:
     branches: [main]
@@ -42,6 +54,17 @@ on:
       - "scripts/debias_quizzes.py"
       - "scripts/build_readme_i18n.py"
       - "scripts/readme_translations.py"
+      - "languages.json"
+      - "i18n/*/README.md"
+      - "i18n/zh/catalog/**"
+      - "i18n/zh/readme-structural.json"
+      - "scripts/audit_translations.py"
+      - "scripts/test_audit_translations.py"
+      - "scripts/test_build_book.py"
+      - "scripts/test_readme_i18n.py"
+      - "scripts/test_translate_lessons.py"
+      - "scripts/build_book.py"
+      - "site/test_i18n_contracts.js"
       - "scripts/build_catalog.py"
       - "scripts/check_readme_counts.py"
       - "scripts/install_skills.py"
@@ -54,10 +77,17 @@ on:
       - "site/**"
       - "vercel.json"
       - ".github/workflows/curriculum.yml"
+      - ".github/workflows/deploy-pages.yml"
       - ".github/workflows/translate.yml"
 
 permissions:
   contents: read
+
+env:
+  # Configure the same owner/repository and branch in the site deployment.
+  # Defaults keep a fork self-contained and make its first publish optional.
+  AIFS_TRANSLATION_REPOSITORY: ${{ vars.AIFS_TRANSLATION_REPOSITORY || github.repository }}
+  AIFS_TRANSLATION_REF: ${{ vars.AIFS_TRANSLATION_REF || 'translations' }}
 
 jobs:
   audit:
@@ -84,14 +114,59 @@ jobs:
         run: python3 scripts/test_skill_artifact_bundles.py
       - name: skill artifact bundles render as one lesson output
         run: node --test site/test_build_artifacts.js
+      - name: i18n publication and book contracts stay intact
+        run: node --test site/test_i18n_contracts.js
       - name: build the static site
         run: node site/build.js
+      - name: Simplified Chinese site UI contracts stay intact
+        run: node --test site/test_ui_i18n.js
       - name: quiz answer positions are de-biased
         run: python3 scripts/debias_quizzes.py --check
       - name: certification answer positions are de-biased
         run: python3 scripts/debias_certification_questions.py --check
       - name: README translations are in sync with English
         run: python3 scripts/build_readme_i18n.py --check
+      - name: README translation coverage is complete
+        run: python3 scripts/test_readme_i18n.py
+      - name: lesson translation auditor is tested
+        run: python3 scripts/test_audit_translations.py
+      - name: translated book heading structure is tested
+        run: python3 scripts/test_build_book.py
+      - name: lesson translation walker preserves protected content
+        run: python3 scripts/test_translate_lessons.py
+      - name: audit published Simplified Chinese lessons
+        run: |
+          case "$AIFS_TRANSLATION_REF" in
+            ""|@|-*|refs/*)
+              echo "::error title=Invalid translation ref::AIFS_TRANSLATION_REF must name a branch using a short ref"
+              exit 1
+              ;;
+          esac
+          if ! git check-ref-format "refs/heads/$AIFS_TRANSLATION_REF" >/dev/null; then
+            echo "::error title=Invalid translation ref::AIFS_TRANSLATION_REF must name a branch using a short ref"
+            exit 1
+          fi
+
+          translation_remote="https://github.com/${AIFS_TRANSLATION_REPOSITORY}.git"
+          translation_remote_ref="refs/heads/${AIFS_TRANSLATION_REF}"
+          translation_audit_ref="refs/remotes/aifs-translations/source"
+
+          set +e
+          git ls-remote --exit-code "$translation_remote" "$translation_remote_ref" >/dev/null
+          translation_status=$?
+          set -e
+
+          if [ "$translation_status" -eq 2 ]; then
+            echo "translation branch has not been published yet; site will fall back to English"
+            exit 0
+          fi
+          if [ "$translation_status" -ne 0 ]; then
+            echo "failed to inspect configured translation source" >&2
+            exit "$translation_status"
+          fi
+
+          git fetch --no-tags "$translation_remote" "+${translation_remote_ref}:${translation_audit_ref}"
+          python3 scripts/audit_translations.py --lang zh --translation-ref "$translation_audit_ref"
       - name: translation workflow publisher retries safely
         run: python3 scripts/test_translate_workflow.py
       - name: learning skills mirror is in sync
