@@ -17,7 +17,13 @@ const {
   parseLearningPaths,
   parseReadme,
   parseRoadmap,
+  publishedLanguages,
+  resolveRef,
+  resolveRepository,
+  resolveTranslationSource,
+  serializeBuildMeta,
   serializeFigureProviderManifest,
+  writeBuildMeta,
 } = require('./build.js');
 const {
   learningPathDestination,
@@ -26,13 +32,17 @@ const {
   search,
 } = require('./cmdpalette.js');
 
-function loadContentSource() {
+function loadContentSource(options = {}) {
   const context = {
     URL,
     window: {
+      __AIFS_REF: options.ref,
+      __AIFS_REPOSITORY: options.repository,
+      __AIFS_TRANSLATION_REF: options.translationRef,
+      __AIFS_TRANSLATION_REPOSITORY: options.translationRepository,
       location: {
-        hostname: 'localhost',
-        href: 'http://localhost/site/lesson.html',
+        hostname: options.hostname || 'localhost',
+        href: options.href || 'http://localhost/site/lesson.html',
       },
     },
   };
@@ -42,6 +52,324 @@ function loadContentSource() {
   );
   return context.window.AIFSContentSource;
 }
+
+function createEscapingDocument() {
+  function encode(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  return {
+    createElement() {
+      let html = '';
+      return {
+        set textContent(value) {
+          html = encode(value);
+        },
+        get innerHTML() {
+          return html;
+        },
+        set innerHTML(value) {
+          html = String(value ?? '');
+        },
+      };
+    },
+  };
+}
+
+function extractLessonFunctionSource(name) {
+  const lessonHtml = fs.readFileSync(path.join(__dirname, 'lesson.html'), 'utf8');
+  const marker = `      function ${name}(`;
+  const start = lessonHtml.indexOf(marker);
+  assert.notEqual(start, -1, `lesson.html is missing ${name}`);
+  const nextFunction = lessonHtml.indexOf('\n      function ', start + marker.length);
+  if (nextFunction === -1) {
+    throw new Error(`Could not extract ${name} from lesson.html`);
+  }
+  return lessonHtml.slice(start, nextFunction).trimEnd();
+}
+
+function loadLessonInlineFormatter(options = {}) {
+  const source = options.contentSource || loadContentSource({
+    hostname: 'preview.example',
+    href: 'https://preview.example/lesson.html',
+    repository: options.repository || 'example/fork',
+    ref: options.ref || 'feature-images',
+  });
+  const context = {
+    URL,
+    lessonPath: options.lessonPath || 'phases/14-agent-engineering/16-openai-agents-sdk',
+    ACTIVE_REPOSITORY: options.repository || 'example/fork',
+    ACTIVE_REF: options.ref || 'feature-images',
+    document: createEscapingDocument(),
+    window: {
+      AIFSContentSource: source,
+    },
+  };
+  const runtimeSource = [
+    extractLessonFunctionSource('escapeHtml'),
+    extractLessonFunctionSource('escapeAttr'),
+    extractLessonFunctionSource('lessonMarkdownBaseUrl'),
+    extractLessonFunctionSource('resolveMarkdownImageUrl'),
+    extractLessonFunctionSource('inlineFormat'),
+    extractLessonFunctionSource('slugify'),
+    extractLessonFunctionSource('highlightSyntax'),
+    extractLessonFunctionSource('renderCodeBlock'),
+    extractLessonFunctionSource('splitTableRow'),
+    extractLessonFunctionSource('parseMd'),
+    'window.__testInlineFormat = inlineFormat;',
+    'window.__testResolveMarkdownImageUrl = resolveMarkdownImageUrl;',
+    'window.__testParseMd = parseMd;',
+  ].join('\n\n');
+  vm.runInNewContext(runtimeSource, context, { filename: 'lesson.html#inlineFormat' });
+  return {
+    inlineFormat: context.window.__testInlineFormat,
+    parseMd: context.window.__testParseMd,
+    resolveMarkdownImageUrl: context.window.__testResolveMarkdownImageUrl,
+  };
+}
+
+test('content source follows build metadata for fork deployments', () => {
+  const source = loadContentSource({
+    hostname: 'preview.example',
+    href: 'https://preview.example/lesson.html',
+    repository: 'example/fork',
+    ref: 'feature-i18n',
+  });
+
+  assert.equal(
+    source.rawRepoUrl('phases/00-setup-and-tooling'),
+    'https://raw.githubusercontent.com/example/fork/feature-i18n/phases/00-setup-and-tooling'
+  );
+  assert.equal(
+    source.translationUrl('i18n/zh/phases/00-setup-and-tooling/docs/zh.md'),
+    'https://raw.githubusercontent.com/example/fork/translations/i18n/zh/phases/00-setup-and-tooling/docs/zh.md'
+  );
+});
+
+test('translation content can use a published source without changing fork previews', () => {
+  const source = loadContentSource({
+    hostname: 'preview.example',
+    href: 'https://preview.example/lesson.html',
+    repository: 'example/fork',
+    ref: 'feature-i18n',
+    translationRepository: 'publisher/curriculum',
+    translationRef: 'localized-lessons',
+  });
+
+  assert.equal(
+    source.rawRepoUrl('phases/00-setup-and-tooling/docs/en.md'),
+    'https://raw.githubusercontent.com/example/fork/feature-i18n/phases/00-setup-and-tooling/docs/en.md'
+  );
+  assert.equal(
+    source.translationUrl('i18n/zh/phases/00-setup-and-tooling/docs/zh.md'),
+    'https://raw.githubusercontent.com/publisher/curriculum/localized-lessons/i18n/zh/phases/00-setup-and-tooling/docs/zh.md'
+  );
+});
+
+test('translation source defaults to the active repository translations branch', () => {
+  assert.equal(
+    resolveRepository({
+      VERCEL_GIT_REPO_OWNER: 'example',
+      VERCEL_GIT_REPO_SLUG: 'fork',
+    }),
+    'example/fork'
+  );
+  assert.deepEqual(
+    resolveTranslationSource({}, 'example/fork'),
+    { repository: 'example/fork', ref: 'translations' }
+  );
+  assert.deepEqual(
+    resolveTranslationSource({
+      AIFS_TRANSLATION_REPOSITORY: 'publisher/curriculum',
+      AIFS_TRANSLATION_REF: 'localized-lessons',
+    }, 'example/fork'),
+    { repository: 'publisher/curriculum', ref: 'localized-lessons' }
+  );
+});
+
+test('build metadata recognizes GitHub Actions repository and branch variables', () => {
+  assert.equal(
+    resolveRepository({ GITHUB_REPOSITORY: 'example/pages-fork' }),
+    'example/pages-fork'
+  );
+  assert.equal(resolveRef({ GITHUB_REF_NAME: 'main' }), 'main');
+  assert.equal(resolveRef({ GITHUB_REF: 'refs/heads/pages-preview' }), 'pages-preview');
+  assert.equal(resolveRef({
+    VERCEL_GIT_COMMIT_REF: 'vercel-preview',
+    GITHUB_REF_NAME: 'main',
+  }), 'vercel-preview');
+  assert.equal(resolveRepository({
+    VERCEL_GIT_REPO_OWNER: 'vercel-owner',
+    VERCEL_GIT_REPO_SLUG: 'vercel-fork',
+    GITHUB_REPOSITORY: 'github/pages-fork',
+  }), 'vercel-owner/vercel-fork');
+
+  const metadata = serializeBuildMeta({
+    GITHUB_REPOSITORY: 'example/pages-fork',
+    GITHUB_REF_NAME: 'main',
+    AIFS_TRANSLATION_REPOSITORY: 'example/translations-publisher',
+    AIFS_TRANSLATION_REF: 'localized-content',
+  });
+  assert.deepEqual(metadata.translationSource, {
+    repository: 'example/translations-publisher',
+    ref: 'localized-content',
+  });
+  assert.match(metadata.source, /window\.__AIFS_REF = "main";/);
+  assert.match(metadata.source, /window\.__AIFS_REPOSITORY = "example\/pages-fork";/);
+  assert.match(
+    metadata.source,
+    /window\.__AIFS_TRANSLATION_REPOSITORY = "example\/translations-publisher";/
+  );
+  assert.match(metadata.source, /window\.__AIFS_TRANSLATION_REF = "localized-content";/);
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aifs-build-meta-'));
+  const outputPath = path.join(tempDir, 'build-meta.js');
+  try {
+    writeBuildMeta({
+      GITHUB_REPOSITORY: 'example/pages-fork',
+      GITHUB_REF_NAME: 'main',
+      AIFS_TRANSLATION_REPOSITORY: 'example/translations-publisher',
+      AIFS_TRANSLATION_REF: 'localized-content',
+    }, outputPath);
+    assert.equal(fs.readFileSync(outputPath, 'utf8'), metadata.source);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('content source URL-encodes ref path segments without flattening slashes', () => {
+  const source = loadContentSource({
+    hostname: 'preview.example',
+    repository: 'example/fork',
+    ref: 'release#1/topic',
+    translationRef: 'localized#1/topic',
+  });
+
+  assert.equal(
+    source.rawRepoUrl('phases/00-setup-and-tooling/docs/en.md'),
+    'https://raw.githubusercontent.com/example/fork/release%231/topic/phases/00-setup-and-tooling/docs/en.md'
+  );
+  assert.equal(
+    source.translationUrl('i18n/zh/phases/00-setup-and-tooling/docs/zh.md'),
+    'https://raw.githubusercontent.com/example/fork/localized%231/topic/i18n/zh/phases/00-setup-and-tooling/docs/zh.md'
+  );
+});
+
+test('lesson reader uses the translation source and retains English fallback', () => {
+  const lessonHtml = fs.readFileSync(path.join(__dirname, 'lesson.html'), 'utf8');
+
+  assert.match(lessonHtml, /var ACTIVE_REPOSITORY = .*__AIFS_REPOSITORY/s);
+  assert.ok(lessonHtml.includes(
+    "'https://raw.githubusercontent.com/' + ACTIVE_REPOSITORY + '/' + ENCODED_ACTIVE_REF"
+  ));
+  assert.ok(lessonHtml.includes(
+    "'https://api.github.com/repos/' + ACTIVE_REPOSITORY + '/contents/'"
+  ));
+  assert.match(lessonHtml, /source\.translationUrl\(translatedPath\)/);
+  assert.match(
+    lessonHtml,
+    /fetch\(translatedUrl\)[\s\S]*?\.catch\(function \(\) \{[\s\S]*?fetchRepositoryFile\(enPath\)/
+  );
+  assert.match(lessonHtml, /renderLesson\(documentResult\.markdown, documentResult\.lang\)/);
+  assert.match(lessonHtml, /el\.setAttribute\('lang', actualLang\)/);
+  assert.match(lessonHtml, /actualLang === currentLang\(\)[\s\S]*?removeAttribute\('data-no-i18n'\)[\s\S]*?setAttribute\('data-no-i18n', ''\)/);
+  assert.match(lessonHtml, /updateLessonSeo\(extractTitle\(md\), md, actualLang\)/);
+  assert.match(lessonHtml, /inLanguage: contentLang \|\| document\.documentElement\.lang \|\| 'en'/);
+  assert.ok(lessonHtml.includes("article.setAttribute('lang', actualLang)"));
+  assert.ok(!lessonHtml.includes("ACTIVE_REPOSITORY + '/translations/i18n/"));
+});
+
+test('lesson quizzes preserve their actual language independently of lesson prose', () => {
+  const lessonHtml = fs.readFileSync(path.join(__dirname, 'lesson.html'), 'utf8');
+  assert.match(lessonHtml, /function loadLocalizedQuiz[\s\S]*?Promise\.resolve\(\{ quiz: canonicalQuiz, lang: 'en' \}\)/);
+  assert.match(lessonHtml, /validateQuizOverlay[\s\S]*?\{ quiz: mergeQuizOverlay\(canonicalQuiz, payload, path\), lang: 'zh' \}/);
+  assert.match(lessonHtml, /function renderQuiz\(data, quizLang\)[\s\S]*?buildQuizHtml[\s\S]*?actualQuizLang/);
+  assert.match(lessonHtml, /class="quiz-section" id="quiz-' \+ id \+ '" lang="' \+ escapeAttr\(actualQuizLang\)/);
+  assert.match(lessonHtml, /body\.setAttribute\('lang', actualQuizLang\)/);
+});
+
+test('lesson markdown renders relative images against the active fork repository and ref', () => {
+  const { inlineFormat, resolveMarkdownImageUrl } = loadLessonInlineFormatter({
+    repository: 'example/fork',
+    ref: 'feature-i18n',
+    lessonPath: 'phases/14-agent-engineering/16-openai-agents-sdk',
+  });
+
+  assert.equal(
+    resolveMarkdownImageUrl('../assets/diagram.svg'),
+    'https://raw.githubusercontent.com/example/fork/feature-i18n/phases/14-agent-engineering/16-openai-agents-sdk/assets/diagram.svg'
+  );
+  assert.equal(
+    inlineFormat('![Actor flow](../assets/diagram.svg)'),
+    '<img src="https://raw.githubusercontent.com/example/fork/feature-i18n/phases/14-agent-engineering/16-openai-agents-sdk/assets/diagram.svg" alt="Actor flow" loading="lazy" decoding="async">'
+  );
+});
+
+test('the production Markdown parser renders lesson images', () => {
+  const { parseMd } = loadLessonInlineFormatter({
+    repository: 'example/fork',
+    ref: 'feature-images',
+    lessonPath: 'phases/05-nlp-foundations-to-advanced/21-nli-textual-entailment',
+  });
+  const html = parseMd('# NLI\n\n![NLI flow](../assets/nli.svg)');
+  assert.match(
+    html,
+    /<p><img src="https:\/\/raw\.githubusercontent\.com\/example\/fork\/feature-images\/phases\/05-nlp-foundations-to-advanced\/21-nli-textual-entailment\/assets\/nli\.svg" alt="NLI flow" loading="lazy" decoding="async"><\/p>/
+  );
+});
+
+test('lesson markdown renders external https images and preserves ordinary links', () => {
+  const { inlineFormat } = loadLessonInlineFormatter();
+
+  assert.equal(
+    inlineFormat('![Remote](https://cdn.example.com/figures/agent.png)'),
+    '<img src="https://cdn.example.com/figures/agent.png" alt="Remote" loading="lazy" decoding="async">'
+  );
+  assert.equal(
+    inlineFormat('[Docs](https://example.com/docs?q=1&lang=en)'),
+    '<a href="https://example.com/docs?q=1&amp;lang=en" target="_blank" rel="noopener">Docs</a>'
+  );
+  assert.equal(
+    inlineFormat('[Local lesson](../README.md)'),
+    'Local lesson'
+  );
+});
+
+test('lesson markdown rejects unsafe image URLs and escapes alt text safely', () => {
+  const { inlineFormat, resolveMarkdownImageUrl } = loadLessonInlineFormatter();
+
+  assert.equal(resolveMarkdownImageUrl('javascript:alert(1)'), null);
+  assert.equal(resolveMarkdownImageUrl('data:image/png;base64,abc'), null);
+  assert.equal(resolveMarkdownImageUrl('//cdn.example.com/agent.png'), null);
+  assert.equal(resolveMarkdownImageUrl('/absolute/path.png'), null);
+  assert.equal(
+    inlineFormat('![x < y & "quoted"](javascript:alert1)'),
+    'x &lt; y &amp; &quot;quoted&quot;'
+  );
+});
+
+test('site publishes human-maintained locales without machine-translation CI', () => {
+  assert.deepEqual(
+    publishedLanguages({
+      languages: [
+        { code: 'en', native: 'English', source: true },
+        { code: 'zh', native: '简体中文', manual: true },
+        { code: 'fr', native: 'Français', ci: true },
+        { code: 'de', native: 'Deutsch' },
+      ],
+    }),
+    [
+      { code: 'en', native: 'English' },
+      { code: 'zh', native: '简体中文' },
+      { code: 'fr', native: 'Français' },
+    ]
+  );
+});
 
 function createMcpTestDom() {
   const ids = new Map();
@@ -450,8 +778,9 @@ function writeMarkdown(file, { name, description, version }) {
 }
 
 test('shared site asset families use the expected cache keys on every page', () => {
-  const release = '20260822a';
-  const navigationRelease = '20260823b';
+  const release = '20260828a';
+  const navigationRelease = '20260828a';
+  const narrationRelease = '20260828b';
   const pages = [
     'about.html',
     'assessment.html',
@@ -466,7 +795,7 @@ test('shared site asset families use the expected cache keys on every page', () 
   const sourceFor = page => fs.readFileSync(path.join(__dirname, page), 'utf8');
   const versionFor = (source, asset) => {
     const escaped = asset.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const match = source.match(new RegExp(`${escaped}\\?v=([a-z0-9.-]+)`, 'i'));
+    const match = source.match(new RegExp(`(?:src|href)=["'](?:[^"']*/)?${escaped}\\?v=([a-z0-9.-]+)`, 'i'));
     assert.ok(match, `${asset} is missing a cache key`);
     return match[1];
   };
@@ -474,8 +803,10 @@ test('shared site asset families use the expected cache keys on every page', () 
   for (const page of pages) {
     const source = sourceFor(page);
     assert.equal(versionFor(source, 'style.css'), navigationRelease, `${page} has stale style.css`);
+    assert.equal(versionFor(source, 'data.js'), release, `${page} has stale data.js`);
     assert.equal(versionFor(source, 'progress.js'), release, `${page} has stale progress.js`);
     assert.equal(versionFor(source, 'header.js'), navigationRelease, `${page} has stale header.js`);
+    assert.equal(versionFor(source, 'cmdpalette.js'), release, `${page} has stale cmdpalette.js`);
   }
 
   assert.equal(versionFor(sourceFor('index.html'), 'app.js'), release);
@@ -483,8 +814,40 @@ test('shared site asset families use the expected cache keys on every page', () 
   assert.equal(versionFor(sourceFor('prereqs.html'), 'roadmap.js'), release);
   assert.match(
     fs.readFileSync(path.join(__dirname, 'header.js'), 'utf8'),
-    new RegExp(`NARRATION_VERSION = '${release}'`)
+    new RegExp(`NARRATION_VERSION = '${narrationRelease}'`)
   );
+});
+
+test('site startup assets remain inside a GitHub project Pages base path', () => {
+  const base = 'https://example.github.io/ai-engineering-from-scratch/lesson.html';
+  const requiredAssets = [
+    'build-meta.js',
+    'langs.js',
+    'data.js',
+    'content-source.js',
+    'certification-data.js',
+  ];
+  const lessonHtml = fs.readFileSync(path.join(__dirname, 'lesson.html'), 'utf8');
+  for (const asset of requiredAssets) {
+    assert.ok(lessonHtml.includes(asset), 'lesson.html is missing ' + asset);
+    assert.equal(
+      new URL(asset, base).pathname,
+      '/ai-engineering-from-scratch/' + asset
+    );
+  }
+
+  for (const page of fs.readdirSync(__dirname).filter(name => name.endsWith('.html'))) {
+    const html = fs.readFileSync(path.join(__dirname, page), 'utf8');
+    for (const match of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
+      const target = match[1];
+      if (/^(?:https?:|data:|mailto:|#)/i.test(target)) continue;
+      assert.ok(!target.startsWith('/'), page + ' uses root-relative asset ' + target);
+      assert.ok(
+        new URL(target, base).pathname.startsWith('/ai-engineering-from-scratch/'),
+        page + ' escapes the Pages base path via ' + target
+      );
+    }
+  }
 });
 
 test('site discovery emits one bundle linked to SKILL.md and preserves flat records', t => {
@@ -863,6 +1226,17 @@ test('repository Agent Skills path routes 22 to 24 and keeps 23 optional', () =>
   assert.equal(Object.hasOwn(poisoningPreflight, 'path'), false);
 });
 
+test('repository phase directories and README phase inventory stay aligned', () => {
+  const root = path.resolve(__dirname, '..');
+  const roadmap = parseRoadmap(fs.readFileSync(path.join(root, 'ROADMAP.md'), 'utf8'));
+  const phases = parseReadme(fs.readFileSync(path.join(root, 'README.md'), 'utf8'), roadmap);
+  const directoryIds = fs.readdirSync(path.join(root, 'phases'), { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && /^\d{2}-/.test(entry.name))
+    .map(entry => Number(entry.name.slice(0, 2)))
+    .sort((left, right) => left - right);
+  assert.deepEqual(phases.map(phase => phase.id), directoryIds);
+});
+
 test('optional MCP capstone keeps its prerequisite gate in every lesson reader surface', () => {
   const root = path.resolve(__dirname, '..');
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'learning-paths', 'model-context-protocol.json'), 'utf8'));
@@ -1101,7 +1475,8 @@ test('homepage preserves live GitHub CTAs and the motion-aware learner marquee',
   assert.match(learnerStyles[0], /\.marquee\.is-ready \.marquee-track\s*\{[\s\S]*?animation: marquee-left var\(--marquee-dur, 36s\) linear infinite/);
   assert.match(learnerStyles[0], /@keyframes marquee-left\s*\{\s*to\s*\{\s*transform: translateX\(-50%\)/);
   assert.match(homepage, /querySelectorAll\('\[data-marquee\]'\)/);
-  assert.match(homepage, /clone = half\.cloneNode\(true\);[\s\S]*?clone\.setAttribute\('aria-hidden', 'true'\);[\s\S]*?track\.appendChild\(clone\)/);
+  assert.match(homepage, /marquee\._aifsSourceHalf = half\.cloneNode\(true\)/);
+  assert.match(homepage, /clone = marquee\._aifsSourceHalf\.cloneNode\(true\);[\s\S]*?clone\.setAttribute\('aria-hidden', 'true'\);[\s\S]*?track\.appendChild\(clone\)/);
   assert.match(homepage, /marquee\.classList\.add\('is-ready'\)/);
 
   assert.match(learnerStyles[0], /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.marquee\s*\{[\s\S]*?overflow-x: auto/);
@@ -1185,10 +1560,56 @@ test('website motion contracts keep interaction state stable and compositor-frie
   assert.match(ttsSource, /if \(event\.matches\) commitDragInertiaForReducedMotion\(\)/);
   assert.match(ttsSource, /reducedMotion\.addEventListener\('change', reducedMotionListener\)/);
 
+  assert.match(ttsSource, /function pageLocale\(\)[\s\S]*?contentRoot\(state\.scope\)[\s\S]*?getAttribute\('lang'\)/);
+  assert.match(ttsSource, /function refreshLanguage\(\)[\s\S]*?state\.forcedLocal = null;[\s\S]*?state\.stalls = 0;[\s\S]*?state\.idleTicks = 0;/);
+  assert.match(ttsSource, /function refreshQueue\(restartIfMissing\)[\s\S]*?fresh\[keyIndex\]\.key === current\.key[\s\S]*?Math\.min\(current\.part \|\| 0, keyedChunks\.length - 1\)/);
+  assert.match(ttsSource, /function resume\(\)[\s\S]*?synth\.resume\(\);[\s\S]*?if \(!state\.utterance\) speakCurrent\(\)/);
+  assert.match(ttsSource, /function selectedVoice\(locale\)[\s\S]*?sameLanguage\(all\[i\], locale\)/);
+  assert.match(ttsSource, /function localVoice\(\)[\s\S]*?sameLanguage\(all\[i\], locale\)[\s\S]*?return null;/);
+  assert.match(ttsSource, /aifs:content-language-change', refreshContentLanguage/);
+  assert.match(roadmapSource, /'data-tts-key': 'roadmap-phase-' \+ phase\.id/);
+
   assert.match(roadmapSource, /group\.addEventListener\('keydown'[\s\S]*?togglePhaseSelection\(phase\.id, \{ animate: false \}\)/);
   assert.match(roadmapSource, /jump\.addEventListener\('change'[\s\S]*?selectPhase\(id, \{ updateHistory: true, animate: false \}\)/);
   assert.match(roadmapSource, /event\.key === 'Escape'[\s\S]*?clearSelection\(true, \{ animate: false \}\)/);
   assert.match(roadmapSource, /var keyboardTriggered = event\.detail === 0;[\s\S]*?animate: !keyboardTriggered/);
+});
+
+test('localized interaction helpers stay language-aware and recoverable', () => {
+  const appSource = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const paletteSource = fs.readFileSync(path.join(__dirname, 'cmdpalette.js'), 'utf8');
+  const ttsSource = fs.readFileSync(path.join(__dirname, 'tts.js'), 'utf8');
+
+  assert.match(appSource, /var defaultLabel = label\.textContent \|\| 'copy'/);
+  assert.match(appSource, /var defaultAriaLabel = btn\.getAttribute\('aria-label'\) \|\| 'Copy command'/);
+  assert.match(appSource, /function resetCopyState\(\)[\s\S]*?label\.textContent = tr\(defaultLabel\)[\s\S]*?tr\(defaultAriaLabel\)/);
+  assert.match(appSource, /function confirmCopied\(\)[\s\S]*?tr\('copied'\)[\s\S]*?tr\('Command copied'\)/);
+  assert.match(appSource, /function reportCopyFailure\(\)[\s\S]*?tr\('retry'\)[\s\S]*?tr\('Copy failed\. Try again'\)/);
+
+  assert.doesNotMatch(paletteSource, /_zhSearchFailed/);
+  assert.match(paletteSource, /function isCertificationSurface\(\)/);
+  assert.match(paletteSource, /if \(isCertificationSurface\(\)\) return 'en'/);
+  assert.match(paletteSource, /function open\(\)[\s\S]*?currentLang\(\) === 'zh'[\s\S]*?ensureZhSearchAsset\(\)/);
+  assert.doesNotMatch(paletteSource, /function _init\(\)[\s\S]*?buildIndex\(\);\s*ensureZhSearchAsset\(\);/);
+
+  assert.match(ttsSource, /var isChinese = languageBase\(pageLocale\(\)\) === 'zh'/);
+  assert.match(ttsSource, /isChinese \? ' 指向 ' : ' leads to '/);
+  assert.match(ttsSource, /isChinese \? ' 小于或等于 ' : ' less than or equal to '/);
+  assert.match(ttsSource, /isChinese \? ' 大于或等于 ' : ' greater than or equal to '/);
+});
+
+test('catalog and glossary rebuild bilingual page indexes after language changes', () => {
+  const catalog = fs.readFileSync(path.join(__dirname, 'catalog.html'), 'utf8');
+  const glossary = fs.readFileSync(path.join(__dirname, 'glossary.html'), 'utf8');
+
+  assert.match(catalog, /function refreshLocalizedRows\(\)[\s\S]*?AIFS_I18n\.searchText\(searchValues\)/);
+  assert.match(catalog, /addEventListener\('aifs:language-change'[\s\S]*?refreshLocalizedRows\(\);[\s\S]*?render\(\)/);
+  assert.match(glossary, /function refreshLocalizedEntries\(\)[\s\S]*?AIFS_I18n\.searchText\(searchValues\)/);
+  assert.match(glossary, /addEventListener\('aifs:language-change'[\s\S]*?refreshLocalizedEntries\(\);[\s\S]*?renderGlossary\(\)/);
+  assert.ok(
+    glossary.indexOf('refreshLocalizedEntries();') < glossary.indexOf("var initialSlug = ''"),
+    'glossary must build its bilingual key map before resolving the initial hash'
+  );
 });
 
 test('learning path query and Enter fallback open the first result predictably', () => {

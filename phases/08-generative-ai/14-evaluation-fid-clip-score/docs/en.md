@@ -161,7 +161,7 @@ Save `outputs/skill-eval-report.md`. Skill takes a new model checkpoint + baseli
 | FID | "Fréchet Inception Distance" | Fréchet distance of Gaussian fits to real vs gen Inception features. |
 | CLIP score | "Text-image similarity" | Cosine similarity between CLIP image and text embeddings. |
 | CMMD | "FID's replacement" | CLIP-feature MMD; less biased, no Gaussian assumption. |
-| IS | "Inception score" | Exp KL(p(y|x) || p(y)); correlates poorly on modern models, retired. |
+| IS | "Inception score" | exp(E_x[KL(p(y\|x) \|\| p(y))]); correlates poorly on modern models, retired. |
 | HPSv2 / ImageReward / PickScore | "Learned preference proxies" | Small models trained on human preferences; used as automatic judges. |
 | Elo | "Chess rating" | Bradley-Terry aggregation of pairwise wins. |
 | PartiPrompts | "The benchmark prompt set" | 1,600 Google-curated prompts across 12 categories. |

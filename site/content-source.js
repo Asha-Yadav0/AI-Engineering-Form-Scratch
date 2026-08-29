@@ -2,13 +2,17 @@
  * Resolve repository content for static pages.
  *
  * Local previews are served from the repository root, so ../ reaches lesson
- * and assessment source files directly. Deploys keep the existing branch-aware
- * raw GitHub behavior through build-meta.js.
+ * and assessment source files directly. Deploys keep branch-aware English
+ * source and separately configured published translations through build-meta.js.
  */
 (function () {
   'use strict';
 
-  var REPO_RAW = 'https://raw.githubusercontent.com/rohitg00/ai-engineering-from-scratch/';
+  var REPOSITORY = window.__AIFS_REPOSITORY || 'rohitg00/ai-engineering-from-scratch';
+  var REPO_RAW = 'https://raw.githubusercontent.com/' + REPOSITORY + '/';
+  var TRANSLATION_REPOSITORY = window.__AIFS_TRANSLATION_REPOSITORY || REPOSITORY;
+  var TRANSLATION_REF = window.__AIFS_TRANSLATION_REF || 'translations';
+  var TRANSLATION_RAW = 'https://raw.githubusercontent.com/' + TRANSLATION_REPOSITORY + '/';
 
   function isLocal() {
     var host = window.location.hostname;
@@ -19,16 +23,24 @@
     return String(path || '').replace(/^\/+/, '').replace(/\.\.(?:\/|\\)/g, '');
   }
 
+  function encodeRef(ref) {
+    return String(ref || 'main').split('/').map(encodeURIComponent).join('/');
+  }
+
   function rawRepoUrl(path) {
     var safe = clean(path);
     var ref = window.__AIFS_REF || 'main';
-    return REPO_RAW + ref + '/' + safe;
+    return REPO_RAW + encodeRef(ref) + '/' + safe;
   }
 
   function repoUrl(path) {
     var safe = clean(path);
     if (isLocal()) return '../' + safe;
     return rawRepoUrl(safe);
+  }
+
+  function translationUrl(path) {
+    return TRANSLATION_RAW + encodeRef(TRANSLATION_REF) + '/' + clean(path);
   }
 
   function localDirectoryFiles(path) {
@@ -144,6 +156,7 @@
     isLocal: isLocal,
     repoUrl: repoUrl,
     rawRepoUrl: rawRepoUrl,
+    translationUrl: translationUrl,
     localDirectoryFiles: localDirectoryFiles,
     mergeLessonOutputs: mergeLessonOutputs,
   };
